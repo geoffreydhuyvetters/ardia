@@ -2335,6 +2335,12 @@ impl AppCoordinator {
         let state = self.store.snapshot();
         let opener_is_current = pending.current_opener(&state).is_some();
         let opener_is_showing = pending.opener_is_showing(&state);
+        let from_profile = pending.profile.clone().or_else(|| {
+            state
+                .tab(pending.opener.as_str())
+                .map(|t| t.profile_id.clone())
+        });
+        let asked_disposition = pending.disposition.clone();
         let PendingLink {
             window,
             opener,
@@ -2380,6 +2386,9 @@ impl AppCoordinator {
         };
         let original = std::mem::take(&mut info.url);
         info.url = rewrite.clone().unwrap_or_else(|| original.clone());
+        if self.move_page_link(tab, &info.url, from_profile.as_ref(), &asked_disposition) {
+            return;
+        }
         if opener_is_showing
             && self.route_page_link(
                 tab,

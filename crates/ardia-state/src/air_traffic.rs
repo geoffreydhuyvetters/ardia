@@ -122,6 +122,7 @@ pub struct Rule {
     pub id: RuleId,
     pub enabled: bool,
     pub from: Option<SourceApp>,
+    pub inside: bool,
     pub when: LinkCondition,
     pub target: Target,
 }
@@ -723,10 +724,12 @@ impl Rule {
             Some(app) => Some(SourceApp::from_value(app)?),
             None => return None,
         };
+        let inside = from.is_none() && fields.get("inside") == Some(&Value::Bool(true));
         Some(Rule {
             id: RuleId::new(id),
             enabled,
             from,
+            inside,
             when: LinkCondition::from_value(fields.get("when")?)?,
             target: Target::from_fields(fields)?,
         })
@@ -740,9 +743,28 @@ impl Rule {
             "from".into(),
             serde_json::to_value(&self.from).unwrap_or(Value::Null),
         );
+        if self.inside && self.from.is_none() {
+            out.insert("inside".into(), true.into());
+        }
         out.insert("when".into(), self.when.to_value());
         self.target.write(&mut out);
         Value::Object(out)
+    }
+}
+
+fn target_usable(target: &Target, usable: &impl Fn(&ProfileId, Option<&str>) -> bool) -> bool {
+    target.profile_id.as_ref().is_none_or(|p| usable(p, None))
+}
+
+fn resolved(target: &Target, usable: &impl Fn(&ProfileId, Option<&str>) -> bool) -> Target {
+    Target {
+        group_key: target.group_key.clone().filter(|g| {
+            target
+                .profile_id
+                .as_ref()
+                .is_some_and(|p| usable(p, Some(g)))
+        }),
+        ..target.clone()
     }
 }
 
@@ -802,32 +824,46 @@ impl AirTrafficConfig {
         source: &LinkSource,
         usable: impl Fn(&ProfileId, Option<&str>) -> bool,
     ) -> Option<Route> {
-        let target_usable = |t: &Target| t.profile_id.as_ref().is_none_or(|p| usable(p, None));
-        let resolved = |t: &Target| Target {
-            group_key: t
-                .group_key
-                .clone()
-                .filter(|g| t.profile_id.as_ref().is_some_and(|p| usable(p, Some(g)))),
-            ..t.clone()
-        };
-        let rule = self.rules.iter().find(|r| {
-            r.enabled
-                && r.from.as_ref().is_none_or(|app| app.matches(source))
-                && r.when.matches(href)
-                && target_usable(&r.target)
+        let rule = self.first_rule(href, &usable, |r| {
+            r.from.as_ref().is_none_or(|app| app.matches(source))
         });
-        if let Some(rule) = rule {
-            return Some(Route {
+        rule.or_else(|| {
+            self.fallback
+                .as_ref()
+                .filter(|t| target_usable(t, &usable))
+                .map(|t| Route {
+                    by: RoutedBy::Fallback,
+                    target: resolved(t, &usable),
+                })
+        })
+    }
+
+    pub fn route_inside(
+        &self,
+        href: &str,
+        usable: impl Fn(&ProfileId, Option<&str>) -> bool,
+    ) -> Option<Route> {
+        self.first_rule(href, &usable, |r| r.inside && r.from.is_none())
+    }
+
+    pub fn inside_rules(&self) -> usize {
+        self.rules.iter().filter(|r| r.enabled && r.inside).count()
+    }
+
+    fn first_rule(
+        &self,
+        href: &str,
+        usable: &impl Fn(&ProfileId, Option<&str>) -> bool,
+        applies: impl Fn(&Rule) -> bool,
+    ) -> Option<Route> {
+        self.rules
+            .iter()
+            .find(|r| {
+                r.enabled && applies(r) && r.when.matches(href) && target_usable(&r.target, usable)
+            })
+            .map(|rule| Route {
                 by: RoutedBy::Rule(rule.id.clone()),
-                target: resolved(&rule.target),
-            });
-        }
-        self.fallback
-            .as_ref()
-            .filter(|t| target_usable(t))
-            .map(|t| Route {
-                by: RoutedBy::Fallback,
-                target: resolved(t),
+                target: resolved(&rule.target, usable),
             })
     }
 
@@ -971,6 +1007,45 @@ mod tests {
     }
 
     #[test]
+    fn only_any_app_rules_marked_inside_route_links_opened_in_ardia() {
+        let config = AirTrafficConfig::from_value(&json!({
+            "version": 2,
+            "rules": [
+                {"id": "slack", "enabled": true, "inside": true, "from": {"bundleId": "com.tinyspeck.slackmacgap", "name": "Slack"}, "when": {"kind": "site", "host": "github.com"}, "profileId": "work", "open": "tab"},
+                {"id": "outside", "enabled": true, "from": null, "when": {"kind": "site", "host": "figma.com"}, "profileId": "design", "open": "tab"},
+                {"id": "off", "enabled": false, "inside": true, "from": null, "when": {"kind": "site", "host": "github.com"}, "profileId": "play", "open": "tab"},
+                {"id": "inside", "enabled": true, "inside": true, "from": null, "when": {"kind": "site", "host": "github.com"}, "profileId": "work", "open": "window"},
+                {"id": "gone", "enabled": true, "inside": true, "from": null, "when": {"kind": "site", "host": "gone.dev"}, "profileId": "gone", "open": "tab"}
+            ],
+            "fallback": {"profileId": "personal", "open": "tab"}
+        }));
+        assert!(!config.rules[0].inside);
+        assert_eq!(config.inside_rules(), 2);
+        let inside = config
+            .route_inside("https://gist.github.com/x", usable)
+            .unwrap();
+        assert_eq!(
+            (inside.by, inside.target.open),
+            (RoutedBy::Rule(RuleId::new("inside")), OpenAs::Window)
+        );
+        assert_eq!(config.route_inside("https://figma.com/file", usable), None);
+        assert_eq!(config.route_inside("https://gone.dev/", usable), None);
+        assert_eq!(config.route_inside("https://example.com/", usable), None);
+        assert_eq!(
+            config
+                .route("https://github.com/", &slack(), usable)
+                .unwrap()
+                .by,
+            RoutedBy::Rule(RuleId::new("slack"))
+        );
+        let saved = config.to_value();
+        assert_eq!(saved["rules"][0].get("inside"), None);
+        assert_eq!(saved["rules"][1].get("inside"), None);
+        assert_eq!(saved["rules"][3]["inside"], json!(true));
+        assert_eq!(AirTrafficConfig::from_value(&saved), config);
+    }
+
+    #[test]
     fn site_rules_take_subdomains_but_not_lookalikes() {
         let site = LinkCondition::Site("github.com".into());
         assert!(
@@ -1054,6 +1129,7 @@ mod tests {
                     id: RuleId::new(format!("r{i}")),
                     enabled: true,
                     from: None,
+                    inside: false,
                     when: LinkCondition::Any,
                     target: Target {
                         profile_id: None,
@@ -1067,6 +1143,7 @@ mod tests {
             id: RuleId::new("x"),
             enabled: true,
             from: None,
+            inside: false,
             when: LinkCondition::Any,
             target: Target {
                 profile_id: None,

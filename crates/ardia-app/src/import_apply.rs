@@ -302,6 +302,7 @@ impl AppCoordinator {
                 id: ardia_state::RuleId::new(&id),
                 enabled: true,
                 from: None,
+                inside: false,
                 when,
                 target,
             }) {

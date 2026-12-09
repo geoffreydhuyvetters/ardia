@@ -13,7 +13,7 @@ use gpui::{
 };
 
 use crate::msg::Msg;
-use crate::primitives::controls::{ButtonKind, IconButton, PushButton, Toggle};
+use crate::primitives::controls::{ButtonKind, Checkbox, IconButton, PushButton, Toggle};
 use crate::primitives::icons::Icon;
 use crate::primitives::pop_up_menu::PopUpChoice;
 use crate::primitives::sheets::{Dialog, dialog_actions, dialog_title};
@@ -26,6 +26,9 @@ use super::parts::{Choice, RowSpec, anchored_menu, command, field, sheet_popup};
 use super::{Field, text};
 
 pub const ANY_APP: &str = "any";
+pub const ALSO_INSIDE: &str = "Also inside Ardia";
+const ALSO_INSIDE_DETAIL: &str =
+    "New tabs from pages and addresses you type. Links already in this profile stay put.";
 pub const OTHER_APP: &str = "other";
 pub const UNSAVED: &str = "Ardia couldn't save the rule. Your changes are still here; try again.";
 const LABEL_WIDTH: f32 = 52.;
@@ -35,6 +38,7 @@ pub struct RuleSheet {
     pub editing: Option<RuleId>,
     pub enabled: bool,
     pub from: Option<SourceApp>,
+    pub inside: bool,
     pub typing: bool,
     pub kind: ConditionKind,
     pub profile: Option<ProfileId>,
@@ -107,6 +111,7 @@ pub fn open(
             editing: Some(rule.id.clone()),
             enabled: rule.enabled,
             from: rule.from.clone(),
+            inside: rule.inside,
             typing: false,
             kind: ConditionKind::of(&rule.when),
             profile: rule.target.profile_id.clone(),
@@ -118,6 +123,7 @@ pub fn open(
             editing: None,
             enabled: true,
             from: None,
+            inside: false,
             typing: false,
             kind: ConditionKind::Any,
             profile: first_profile,
@@ -159,6 +165,7 @@ pub fn pick_from(
     match key {
         OTHER_APP => {
             sheet.typing = true;
+            sheet.inside = false;
             let input = view.automations.fields.rule_app.clone();
             cx.defer_in(window, move |_, window, cx| focus_input(&input, window, cx));
         }
@@ -176,9 +183,17 @@ pub fn pick_from(
             {
                 sheet.typing = false;
                 sheet.from = Some(app.clone());
+                sheet.inside = false;
             }
         }
     }
+}
+
+pub fn toggle_inside(view: &mut SettingsWindowView, cx: &mut Context<SettingsWindowView>) {
+    if let Some(sheet) = view.automations.rule_sheet.as_mut() {
+        sheet.inside = !sheet.inside && sheet.from.is_none() && !sheet.typing;
+    }
+    cx.notify();
 }
 
 pub fn pick_kind(
@@ -264,6 +279,7 @@ pub fn saved_config(
         sheet.from.clone()
     };
     let when = condition_from(sheet.kind, condition)?;
+    let inside = sheet.inside && app.is_none();
     let target = Target {
         profile_id: sheet.profile.clone(),
         open: sheet.open,
@@ -278,6 +294,7 @@ pub fn saved_config(
                 .find(|r| &r.id == id)
                 .ok_or_else(|| UNSAVED.to_owned())?;
             rule.from = app;
+            rule.inside = inside;
             rule.when = when;
             rule.target = target;
         }
@@ -290,6 +307,7 @@ pub fn saved_config(
                     id: new_id(),
                     enabled: sheet.enabled,
                     from: app,
+                    inside,
                     when,
                     target,
                 })
@@ -457,7 +475,10 @@ pub fn rule_row(view: &SettingsWindowView, rule: &Rule, index: usize, last: bool
     ];
     RowSpec::new(SharedString::from(format!("rule:{id}")))
         .title(rule_title(view, rule))
-        .description(rule_problem(&view.state, &rule.target))
+        .description(
+            rule_problem(&view.state, &rule.target)
+                .or_else(|| (rule.inside && rule.from.is_none()).then_some(ALSO_INSIDE)),
+        )
         .control(
             div()
                 .debug_selector({
@@ -599,6 +620,29 @@ fn line(view: &SettingsWindowView, label: &'static str, control: AnyElement) -> 
         .into_any_element()
 }
 
+fn also_inside(view: &SettingsWindowView, on: bool) -> AnyElement {
+    let p = view.look.p;
+    let emit = view.emit.clone();
+    div()
+        .debug_selector(|| "rule-inside".into())
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(
+            Checkbox::new("rule-inside", on, ALSO_INSIDE, &p)
+                .on_toggle(move |_, window, cx| emit.send(command("ruleInside", ""), window, cx)),
+        )
+        .child(
+            div()
+                .ml(px(20.))
+                .max_w(px(300.))
+                .text_size(px(crate::primitives::tokens::type_size::caption()))
+                .text_color(p.text_secondary)
+                .child(ALSO_INSIDE_DETAIL),
+        )
+        .into_any_element()
+}
+
 fn below(control: AnyElement) -> AnyElement {
     div()
         .mt(px(6.))
@@ -655,6 +699,8 @@ pub fn sheet(view: &SettingsWindowView, sheet: &RuleSheet) -> AnyElement {
             &view.automations.fields.rule_app,
             "rule-app",
         )));
+    } else if sheet.from.is_none() {
+        dialog = dialog.child(below(also_inside(view, sheet.inside)));
     }
     dialog = dialog.child(line(
         view,

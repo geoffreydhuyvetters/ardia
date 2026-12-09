@@ -1119,3 +1119,126 @@ fn async_opening_hook_placeholder_propagates_no_window_error() {
         "placeholder dispatch failure must propagate Err(NoWindow), got {res:?}"
     );
 }
+
+#[test]
+fn links_opened_inside_ardia_move_to_the_profile_an_inside_rule_names() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let _started = crate::telemetry::test_client::start_isolated(true);
+    let f = Fixture::new("inside-rule");
+    let main = f.window_of(WindowKind::Main);
+    let opener = page_opener(&f);
+    let personal = f
+        .app
+        .store()
+        .snapshot()
+        .window(main.as_str())
+        .expect("window")
+        .profile_id
+        .clone();
+    let work = f
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .expect("work")
+        .profile
+        .expect("the new profile");
+    f.app
+        .dispatch_action(Action::SetAirTraffic {
+            config: ardia_state::air_traffic::AirTrafficConfig::from_value(&json!({
+                "version": 2,
+                "rules": [
+                    {"id": "r-figma", "enabled": true, "from": null, "when": {"kind": "site", "host": "figma.com"}, "profileId": work.as_str(), "open": "tab"},
+                    {"id": "r-gh", "enabled": true, "inside": true, "from": null, "when": {"kind": "site", "host": "github.com"}, "profileId": work.as_str(), "open": "tab"}
+                ],
+                "fallback": {"profileId": work.as_str(), "open": "tab"}
+            })),
+        })
+        .expect("rules");
+    f.pump();
+    let _ = link_counts();
+    let tab_at = |url: &str| {
+        let state = f.app.store().snapshot();
+        state
+            .tabs
+            .values()
+            .find(|t| t.url == url)
+            .map(|t| t.profile_id.clone())
+    };
+
+    let clicked = open_link(&f, &opener, "https://github.com/ardia-browser/ardia", None);
+    assert!(f.until(Duration::from_secs(3), || {
+        tab_at("https://github.com/ardia-browser/ardia").is_some()
+    }));
+    assert_eq!(
+        tab_at("https://github.com/ardia-browser/ardia"),
+        Some(work.clone()),
+        "a clicked link a rule marks inside opens in the rule's profile"
+    );
+    assert_eq!(
+        f.app.state_tab(clicked),
+        None,
+        "the engine's own tab is closed"
+    );
+    assert_eq!(f.url_of(&opener), "https://a.example/page");
+
+    let kept = open_link(&f, &opener, "https://figma.com/file/1", None);
+    assert!(f.until(Duration::from_secs(3), || f.app.state_tab(kept).is_some()));
+    assert_eq!(
+        tab_at("https://figma.com/file/1"),
+        Some(personal),
+        "a rule without the switch and Everything Else leave links opened inside Ardia alone"
+    );
+
+    f.app
+        .dispatch_action(Action::Navigate {
+            tab: opener.clone(),
+            input: "github.com/typed".into(),
+        })
+        .expect("typed");
+    assert!(f.until(Duration::from_secs(3), || {
+        tab_at("https://github.com/typed").is_some()
+    }));
+    assert_eq!(tab_at("https://github.com/typed"), Some(work.clone()));
+    assert_eq!(
+        f.url_of(&opener),
+        "https://a.example/page",
+        "the tab the address was typed in stays where it was"
+    );
+
+    f.app
+        .dispatch_action(Action::Navigate {
+            tab: opener.clone(),
+            input: "github".into(),
+        })
+        .expect("search");
+    f.pump();
+    assert_ne!(
+        f.url_of(&opener),
+        "https://a.example/page",
+        "a search runs in place"
+    );
+    assert!(
+        f.app
+            .store()
+            .snapshot()
+            .tabs
+            .values()
+            .all(|t| t.profile_id != work || t.url.starts_with("https://github.com/")),
+        "searches never move"
+    );
+
+    let counts = link_counts();
+    assert_eq!(
+        count_of(&counts, "air_traffic_inside_page_links"),
+        1,
+        "{counts:?}"
+    );
+    assert_eq!(
+        count_of(&counts, "air_traffic_inside_typed_links"),
+        1,
+        "{counts:?}"
+    );
+}

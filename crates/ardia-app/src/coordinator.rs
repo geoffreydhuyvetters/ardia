@@ -2725,7 +2725,7 @@ impl AppCoordinator {
         );
     }
 
-    fn open_planned_link(
+    pub(crate) fn open_planned_link(
         &self,
         url: String,
         plan: LinkPlan,

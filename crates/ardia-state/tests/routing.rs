@@ -305,3 +305,73 @@ fn opening_little_ardia_does_not_let_a_background_profile_switch_route_the_next_
         });
     }
 }
+
+#[test]
+fn links_opened_inside_ardia_move_only_for_rules_marked_inside() {
+    let mut w = World::new();
+    w.open();
+    let personal = w.default_profile();
+    let work = w
+        .act(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .profile
+        .unwrap();
+    w.act(Action::SetAirTraffic {
+        config: AirTrafficConfig::from_value(&json!({
+            "version": 2,
+            "rules": [
+                {"id": "r-figma", "enabled": true, "from": null, "when": {"kind": "site", "host": "figma.com"}, "profileId": work.as_str(), "open": "tab"},
+                {"id": "r-gh", "enabled": true, "inside": true, "from": null, "when": {"kind": "site", "host": "github.com"}, "profileId": work.as_str(), "open": "tab"},
+                {"id": "r-search", "enabled": true, "inside": true, "from": null, "when": {"kind": "any"}, "profileId": work.as_str(), "open": "window"}
+            ],
+            "fallback": {"profileId": work.as_str(), "open": "tab"}
+        })),
+    });
+    let moved = w
+        .state
+        .route_inside_link("https://github.com/ardia-browser/ardia", &personal)
+        .unwrap();
+    assert_eq!(
+        (moved.profile_id, moved.open, moved.by),
+        (
+            work.clone(),
+            OpenAs::Tab,
+            Some(RoutedBy::Rule(ardia_state::ids::RuleId::new("r-gh")))
+        )
+    );
+    assert_eq!(
+        w.state
+            .route_inside_link("https://github.com/x", &work)
+            .map(|d| d.profile_id),
+        None,
+        "a link already in the rule's profile stays put"
+    );
+    assert_eq!(
+        w.state
+            .route_link("https://figma.com/file", &mail())
+            .profile_id,
+        work,
+        "rules without the switch keep routing links from other apps"
+    );
+    let search =
+        ardia_state::omnibox::url::search_url_for(&w.state.default_search_engine().url, "github");
+    assert_eq!(
+        w.state.route_inside_link(&search, &personal),
+        None,
+        "searches never move"
+    );
+    assert_eq!(
+        w.state.route_inside_link("chrome://settings", &personal),
+        None,
+        "only web pages move"
+    );
+    assert_eq!(
+        w.state
+            .route_inside_link("https://github.com/", &ProfileId::new("incognito:w-1@p-1")),
+        None,
+        "private windows never move links"
+    );
+}

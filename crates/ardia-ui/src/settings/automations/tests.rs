@@ -352,6 +352,7 @@ fn rules_save_move_and_refuse_like_the_old_sheet() {
         editing: None,
         enabled: true,
         from: None,
+        inside: true,
         typing: true,
         kind: ConditionKind::Contains,
         profile: None,
@@ -373,6 +374,10 @@ fn rules_save_move_and_refuse_like_the_old_sheet() {
         saved.rules[0].from.as_ref().map(|a| a.name.as_str()),
         Some("Slack")
     );
+    assert!(
+        !saved.rules[0].inside,
+        "a rule for one app never covers links opened inside Ardia"
+    );
     let two = saved_config(
         &saved,
         &RuleSheet {
@@ -387,6 +392,7 @@ fn rules_save_move_and_refuse_like_the_old_sheet() {
     )
     .expect("saved");
     assert_eq!(two.rules[1].target.group_key.as_deref(), Some("g"));
+    assert!(two.rules[1].inside);
     let up = moved(&two, "b", true).expect("moved");
     assert_eq!(up.rules[0].id, "b");
     assert!(moved(&up, "b", true).is_none());
