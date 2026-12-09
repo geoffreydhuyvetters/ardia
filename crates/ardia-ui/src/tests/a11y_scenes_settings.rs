@@ -156,6 +156,7 @@ fn automations_staged(host: &MockUiHost) {
                 id: RuleId::new("rule-github"),
                 enabled: true,
                 from: None,
+                inside: false,
                 when: LinkCondition::Site("github.com".into()),
                 target: target.clone(),
             }],

@@ -1405,6 +1405,15 @@ impl AppCoordinator {
         settled.borrow_mut().take()
     }
 
+    fn moves_typed(&self, input: &str, from: &ProfileId) -> bool {
+        match ardia_state::omnibox::url::classify(input) {
+            ardia_state::omnibox::url::InputKind::Url(url) => {
+                self.open_inside_link(&url, from, crate::inside_links::OpenedInside::Typed)
+            }
+            ardia_state::omnibox::url::InputKind::Search(_) => false,
+        }
+    }
+
     pub(crate) fn gate_opening_action(&self, action: Action) -> Gated {
         if PASSED.get() {
             return Gated::Proceed(action);
@@ -1419,21 +1428,26 @@ impl AppCoordinator {
                     &input,
                     &state.default_search_engine().url,
                 );
+                let from = listed.profile_id.clone();
                 let ask = OpeningAsk {
                     url,
                     via: "typed",
                     window: Some(listed.window_id.clone()),
                     tab: Some(tab.clone()),
-                    profile: Some(listed.profile_id.clone()),
+                    profile: Some(from.clone()),
                 };
                 let later_tab = tab.clone();
                 let later_input = input.clone();
+                let later_from = from.clone();
                 let settled = self.decide_now_or_later(ask, move |me, verdict| {
                     let input = match verdict {
                         Some(Opening::Cancel) => return,
                         Some(Opening::Url(target)) => target,
                         None => later_input,
                     };
+                    if me.moves_typed(&input, &later_from) {
+                        return;
+                    }
                     if me.store().snapshot().tab(later_tab.as_str()).is_some() {
                         let _ = passing_gate(|| {
                             me.dispatch_action(Action::Navigate {
@@ -1446,8 +1460,14 @@ impl AppCoordinator {
                 match settled {
                     None => Gated::Done(Outcome::default()),
                     Some(Some(Opening::Cancel)) => Gated::Done(Outcome::default()),
+                    Some(Some(Opening::Url(target))) if self.moves_typed(&target, &from) => {
+                        Gated::Done(Outcome::default())
+                    }
                     Some(Some(Opening::Url(target))) => {
                         Gated::Proceed(Action::Navigate { tab, input: target })
+                    }
+                    Some(None) if self.moves_typed(&input, &from) => {
+                        Gated::Done(Outcome::default())
                     }
                     Some(None) => Gated::Proceed(Action::Navigate { tab, input }),
                 }
@@ -1463,6 +1483,8 @@ impl AppCoordinator {
                     .profile
                     .clone()
                     .or_else(|| state.window(window.as_str()).map(|w| w.profile_id.clone()));
+                let from = profile.clone();
+                let later_from = profile.clone();
                 let ask = OpeningAsk {
                     url: url.clone(),
                     via: "newTab",
@@ -1483,6 +1505,22 @@ impl AppCoordinator {
                     if !untouched {
                         return;
                     }
+                    let landing = match &verdict {
+                        Some(Opening::Cancel) => None,
+                        Some(Opening::Url(target)) => Some(target.as_str()),
+                        None => Some(url.as_str()),
+                    };
+                    if let (Some(landing), Some(from)) = (landing, later_from.as_ref())
+                        && me.moves_typed(landing, from)
+                    {
+                        let _ = passing_gate(|| {
+                            me.dispatch_action(Action::CloseTabs {
+                                tabs: vec![id],
+                                last_closes_window: false,
+                            })
+                        });
+                        return;
+                    }
                     let _ = passing_gate(|| match verdict {
                         Some(Opening::Cancel) => me.dispatch_action(Action::CloseTabs {
                             tabs: vec![id],
@@ -1498,8 +1536,18 @@ impl AppCoordinator {
                         }),
                     });
                 });
+                let moved = |landing: &str| {
+                    from.as_ref()
+                        .is_some_and(|from| self.moves_typed(landing, from))
+                };
                 match settled {
                     Some(Some(Opening::Cancel)) => Gated::Done(Outcome::default()),
+                    Some(Some(Opening::Url(target))) if moved(&target) => {
+                        Gated::Done(Outcome::default())
+                    }
+                    Some(None) if moved(tab.url.as_deref().unwrap_or_default()) => {
+                        Gated::Done(Outcome::default())
+                    }
                     Some(Some(Opening::Url(target))) => Gated::Proceed(Action::NewTab {
                         window,
                         tab: NewTab {

@@ -274,6 +274,7 @@ pub fn run(
         "ruleSave" => rules::save(view, cx),
         "ruleRemove" => rules::remove_from_sheet(view, cx),
         "ruleFrom" => rules::pick_from(view, argument, window, cx),
+        "ruleInside" => rules::toggle_inside(view, cx),
         "ruleKind" => rules::pick_kind(view, argument, window, cx),
         "ruleProfile" => rules::pick_profile(view, argument, cx),
         "ruleOpen" => rules::pick_open(view, argument, cx),

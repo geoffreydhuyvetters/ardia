@@ -3595,6 +3595,7 @@ fn batch_openers_and_pinned_folder_routes_preserve_order() {
                     id: ardia_state::ids::RuleId::new("pin-rule"),
                     enabled: true,
                     from: None,
+                    inside: false,
                     when: ardia_state::air_traffic::LinkCondition::Site(
                         "ext-pinned.example".into(),
                     ),

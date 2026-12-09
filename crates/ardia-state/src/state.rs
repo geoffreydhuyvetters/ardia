@@ -1158,17 +1158,51 @@ impl BrowserState {
         )
     }
 
+    fn routable(&self, profile: &ProfileId, group: Option<&str>) -> bool {
+        self.profiles.contains_key(profile)
+            && !profile.is_incognito()
+            && group.is_none_or(|key| {
+                self.groups
+                    .values()
+                    .any(|g| &g.profile_id == profile && g.pin_key() == key)
+            })
+    }
+
+    fn searched_with_default_engine(&self, url: &str) -> bool {
+        let template = self.default_search_engine().url;
+        let prefix = template.split("%s").next().unwrap_or(&template);
+        !prefix.is_empty()
+            && url
+                .get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    }
+
+    pub fn route_inside_link(&self, url: &str, from: &ProfileId) -> Option<LinkDecision> {
+        let head = url.get(..8).unwrap_or(url).to_ascii_lowercase();
+        let web = head.starts_with("http://") || head.starts_with("https://");
+        if from.is_incognito() || !web || self.searched_with_default_engine(url) {
+            return None;
+        }
+        let route = self
+            .air_traffic
+            .route_inside(url, |p, group| self.routable(p, group))?;
+        let profile_id = route
+            .target
+            .profile_id
+            .unwrap_or_else(|| self.last_active_profile());
+        (&profile_id != from).then_some(LinkDecision {
+            profile_id,
+            open: route.target.open,
+            group_key: route.target.group_key,
+            by: Some(route.by),
+        })
+    }
+
     pub fn route_link(&self, url: &str, source: &LinkSource) -> LinkDecision {
-        let usable = |p: &ProfileId, group: Option<&str>| {
-            self.profiles.contains_key(p)
-                && !p.is_incognito()
-                && group.is_none_or(|key| {
-                    self.groups
-                        .values()
-                        .any(|g| &g.profile_id == p && g.pin_key() == key)
-                })
-        };
-        match self.air_traffic.route(url, source, usable) {
+        match self
+            .air_traffic
+            .route(url, source, |p, group| self.routable(p, group))
+        {
             Some(route) => LinkDecision {
                 profile_id: route
                     .target

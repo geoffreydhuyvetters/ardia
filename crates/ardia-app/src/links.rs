@@ -1,5 +1,6 @@
 use ardia_state::air_traffic::{LinkSource, OpenAs};
 use ardia_state::omnibox::url::{AppRoute, app_url_route, to_app_url};
+use ardia_state::state::LinkDecision;
 use ardia_state::windows::WindowKind;
 use ardia_state::{BrowserState, GroupId, ProfileId, TabId, WindowId};
 use ardia_ui::settings::SettingsDestination;
@@ -167,6 +168,10 @@ pub fn plan_link(
         (false, true) => "external_links_tab_setting_on",
         (false, false) => "external_links_tab_setting_off",
     });
+    plan_decision(state, decision)
+}
+
+pub fn plan_decision(state: &BrowserState, decision: LinkDecision) -> LinkPlan {
     let profile = decision.profile_id;
     match decision.open {
         OpenAs::Window => LinkPlan::NewWindow {

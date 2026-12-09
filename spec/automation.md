@@ -505,13 +505,23 @@ the data dir (`air-traffic.json`, version 2: an ordered `rules` list and a `fall
   in the rule's profile, and its row in Settings says the group isn't open. A copy of the group in a window that is closing
   doesn't count. The parser drops a `groupKey` without a profile or with another `open`, so the rule keeps working as a
   plain tab.
+- **Inside Ardia.** An Any app rule with `inside: true` (Settings: "Also inside Ardia", off by default) also takes
+  links opened inside Ardia (#2012): a link a page opens as a new foreground or background tab, or a new window with
+  ⇧-click, after `tab.opening` has had its say, and an address typed in the address, command or new-tab bar. The
+  first enabled matching inside rule decides; rules for one app, hooks.json `link.opening` hooks and Everything Else
+  never do. The link opens where the rule says, the way a link from another app would, and the page or tab it came
+  from stays as it was. Nothing moves when the rule's profile is the one the link was opened in, for searches with the
+  default engine, for script pop-ups (`popup`), for anything but `http`/`https`, or from a private window. Plain
+  same-tab clicks are not covered yet. `inside` is written only when true and only on Any app rules; the parser drops it
+  elsewhere.
 - **No approval.** The user makes these rules in Settings, so they count as approved. hooks.json route hooks still need
   approval in Advanced › Automation; the pane lists them read-only with their state.
 - **The hold.** An enabled rule or an Everything Else choice turns the incoming-link hold on, reported again on every
   change, so the native fast path never opens a link before the rules have seen it. `air-traffic.json` is in native's
   fast-path fingerprint, so a file changed while Ardia was closed holds the first link of the next launch too. A
   change is saved before the store takes it, so a save that fails changes neither the rules nor the hold.
-- **Versions.** Version 2 added `groupKey`; a version 1 file reads unchanged, its rules naming no group. A build from
+- **Versions.** Version 2 added `groupKey`; a version 1 file reads unchanged, its rules naming no group. `inside`
+  needs no new version: a build without it reads such a rule as covering links from other apps only. A build from
   before a version reads a newer file as no rules, since downgrades aren't supported.
 - **Source apps.** The app (bundle id, name) of the last 20 distinct apps that sent a link is kept in
   `link-sources.json` for the app picker, on this Mac only and never sent.
@@ -523,9 +533,11 @@ the data dir (`air-traffic.json`, version 2: an ordered `rules` list and a `fall
   `preview.ts`, `groups.ts` (a profile's groups by key, their names and where they are) and `openAt.ts` (opening a
   link in a group); `state/littleArdia/actions.ts` opens links from other apps; the pane is
   `components/settings/panes/AirTraffic.tsx` with its sheet `AirTrafficSheet.tsx`.
-- Telemetry: `usage_counts.air_traffic_rule_links` and `air_traffic_fallback_links` (links from other apps) and
-  `air_traffic_group_links` (those that joined a tab group), and `settings_snapshot`'s `air_traffic_rules` (enabled
-  rules), `air_traffic_wildcard_rules` (enabled rules with a wildcard pattern), `air_traffic_group_rules` (enabled rules
+- Telemetry: `usage_counts.air_traffic_rule_links` and `air_traffic_fallback_links` (links from other apps),
+  `air_traffic_group_links` (those that joined a tab group), `air_traffic_inside_page_links` and
+  `air_traffic_inside_typed_links` (links opened inside Ardia that a rule moved), and `settings_snapshot`'s
+  `air_traffic_rules` (enabled rules), `air_traffic_inside_rules` (enabled rules with Also inside Ardia),
+  `air_traffic_wildcard_rules` (enabled rules with a wildcard pattern), `air_traffic_group_rules` (enabled rules
   that send into a group) and `air_traffic_fallback` (true or false).
 
 ## Approvals
